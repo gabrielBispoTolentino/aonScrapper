@@ -80,6 +80,25 @@ const SUBCLASS_FEATURE_KEYWORDS = [
 	"thesis",
 	"way",
 ];
+const SKILL_NAMES = [
+	"Acrobatics",
+	"Arcana",
+	"Athletics",
+	"Crafting",
+	"Deception",
+	"Diplomacy",
+	"Intimidation",
+	"Lore",
+	"Medicine",
+	"Nature",
+	"Occultism",
+	"Performance",
+	"Religion",
+	"Society",
+	"Stealth",
+	"Survival",
+	"Thievery",
+];
 
 export async function runClassExport(options = {}) {
 	const outDir = path.resolve(options.out ?? DEFAULT_OUTPUT_DIR);
@@ -94,16 +113,16 @@ export async function runClassExport(options = {}) {
 	});
 
 	const parseFailures = [];
-	const classes = [];
+	const classRecords = [];
 	for (const document of classDocuments) {
 		const normalized = await normalizeClassDocument(document, sourceRegistry, pageSize, parseFailures);
 		if (normalized) {
-			classes.push(normalized);
+			classRecords.push(normalized);
 		}
 	}
 
 	const result = writeClassOutput({
-		classes,
+		classRecords,
 		outDir,
 		total,
 		sourceRows: sourceRegistry.getRows(),
@@ -150,21 +169,22 @@ function parseClassDocument(document, sourceCode, page, subclassDocs, sourceRegi
 	const {
 		advancement,
 		featureRows,
+		featureBlocks,
 		classFeaturesIntro,
 	} = parsed.featureRows ? parsed : parseClassFeaturesSection(markdown, document.name, page);
-	const subclasses = parseClassSubclasses({
+	const subclassData = parseClassSubclasses({
 		className: document.name,
 		classSourceCode: sourceCode,
 		subclassDocs,
 		featureRows,
+		featureBlocks,
 		sourceRegistry,
 	});
-	const subclassFeatureRefs = new Set(subclasses.flatMap((subclass) => subclass.subclassFeatures ?? []).map((value) => {
+	const subclassFeatureRefs = new Set(subclassData.subclasses.flatMap((subclass) => subclass.subclassFeatures ?? []).map((value) => {
 		const parts = value.split("|");
 		return `${normalizeName(parts[0])}|${parts.at(-1)}`;
 	}));
-
-	return removeUndefined({
+	const classEntry = removeUndefined({
 		name: document.name,
 		source: sourceCode,
 		page,
@@ -178,13 +198,26 @@ function parseClassDocument(document, sourceCode, page, subclassDocs, sourceRegi
 				? { classFeature: ref, gainSubclassFeature: true }
 				: ref;
 		}),
-		subclasses: subclasses.length ? subclasses : undefined,
+		subclasses: subclassData.subclasses.length ? subclassData.subclasses : undefined,
 		classFeaturesIntro: classFeaturesIntro.length ? classFeaturesIntro : undefined,
 		flavor: flavor.length ? flavor : undefined,
 		fluff: fluff.length ? fluff : undefined,
 		rarity: document.rarity && document.rarity !== "common" ? cleanInlineText(document.rarity).toLowerCase() : undefined,
 		remaster: isRemasterSource(document.primary_source) ? true : undefined,
 	});
+
+	return {
+		classEntry,
+		classFeatureEntries: buildClassFeatureEntries({
+			className: document.name,
+			classSourceCode: sourceCode,
+			page,
+			featureRows,
+			featureBlocks,
+			subclassFeatureEntries: subclassData.subclassFeatureEntries,
+		}),
+		subclassFeatureEntries: subclassData.subclassFeatureEntries,
+	};
 }
 
 async function fetchSubclassDocuments({ className, markdown, featureRows, pageSize }) {
@@ -348,17 +381,17 @@ function extractClassFluff(markdown, page) {
 function parseClassFeaturesSection(markdown, className, page) {
 	const sectionMatch = markdown.match(/<title level="2">Class Features<\/title>([\s\S]*)$/i);
 	if (!sectionMatch) {
-		return { advancement: {}, featureRows: [], classFeaturesIntro: [] };
+		return { advancement: {}, featureRows: [], featureBlocks: [], classFeaturesIntro: [] };
 	}
 	const sectionText = sectionMatch[1];
 	const tableMatch = sectionText.match(/([\s\S]*?)<table>([\s\S]*?)<\/table>([\s\S]*)$/i);
 	if (!tableMatch) {
-		return { advancement: {}, featureRows: [], classFeaturesIntro: [] };
+		return { advancement: {}, featureRows: [], featureBlocks: [], classFeaturesIntro: [] };
 	}
 
 	const introEntries = parseBodyEntries(tableMatch[1]);
-	const titleBlocks = parseTitleBlocks(tableMatch[3]).filter((block) => block.level === 3 && block.rightText);
-	const titleMap = new Map(titleBlocks.map((block) => [normalizeName(block.name), cleanInlineText(block.name)]));
+	const featureBlocks = parseTitleBlocks(tableMatch[3]).filter((block) => block.level === 3);
+	const titleMap = createFeatureLookupMap(featureBlocks);
 
 	const featureRows = [];
 	for (const rowMatch of tableMatch[2].matchAll(/<tr><td>(\d+)<\/td><td>([\s\S]*?)<\/td><\/tr>/gi)) {
@@ -375,6 +408,7 @@ function parseClassFeaturesSection(markdown, className, page) {
 	return {
 		advancement: buildAdvancement(featureRows, className),
 		featureRows,
+		featureBlocks,
 		classFeaturesIntro: introEntries.length
 			? [{
 				type: "pf2-h2",
@@ -392,8 +426,9 @@ function splitFeatureList(value) {
 
 function canonicalizeClassFeatureName(name, className, titleMap) {
 	const normalized = normalizeName(name);
-	if (titleMap.has(normalized)) {
-		return titleMap.get(normalized);
+	const exact = matchFeatureName(name, titleMap);
+	if (exact) {
+		return normalizeFeatureDisplayName(exact);
 	}
 
 	const specialMap = new Map([
@@ -411,14 +446,14 @@ function canonicalizeClassFeatureName(name, className, titleMap) {
 	]);
 
 	if (specialMap.has(normalized)) {
-		return specialMap.get(normalized);
+		return normalizeFeatureDisplayName(specialMap.get(normalized));
 	}
 
 	if (normalized === `${normalizeName(className)} feat`) {
-		return `${cleanInlineText(className)} Feats`;
+		return `${normalizeFeatureDisplayName(className)} Feats`;
 	}
 
-	return cleanInlineText(name).replace(/\b([a-z])/g, (match) => match.toUpperCase());
+	return normalizeFeatureDisplayName(smartTitleCase(name));
 }
 
 function buildAdvancement(featureRows, className) {
@@ -547,38 +582,65 @@ function parseTraditionProficiencies(markdown) {
 		.filter(Boolean);
 }
 
-function parseClassSubclasses({ className, classSourceCode, subclassDocs, featureRows, sourceRegistry }) {
+function parseClassSubclasses({ className, classSourceCode, subclassDocs, featureRows, featureBlocks, sourceRegistry }) {
 	if (!subclassDocs.length) {
-		return [];
+		return { subclasses: [], subclassFeatureEntries: [] };
 	}
 
-	return subclassDocs
-		.map((document) => {
+	const subclasses = [];
+	const subclassFeatureEntries = [];
+	for (const document of subclassDocs) {
 			const sourceInfo = parseSourceInfo(document);
 			const sourceCode = sourceRegistry.resolve(sourceInfo.sourceName);
 			const type = inferSubclassTypeLabel(document.type ?? "", className, featureRows);
 			const shortName = deriveSubclassShortName(document.name, className, type);
-			const explicitFeatures = parseSubclassExplicitFeatures(document.markdown ?? "", groupFeatureCandidates(featureRows));
-			const subclassFeatures = buildSubclassFeatureRefs({
+			const sections = parseSubclassSections({
+				document,
 				className,
 				classSourceCode,
-				subclassSourceCode: sourceCode,
 				shortName,
 				type,
 				featureRows,
-				explicitFeatures,
+				featureBlocks,
 			});
+			const subclassFeatures = sections.map((section) => buildSubclassFeatureRef({
+				name: section.name,
+				className,
+				classSourceCode,
+				shortName,
+				subclassSourceCode: sourceCode,
+				level: section.level,
+			}));
+			subclassFeatureEntries.push(...sections.map((section) => removeUndefined({
+				name: section.name,
+				source: sourceCode,
+				page: sourceInfo.page,
+				className,
+				classSource: classSourceCode,
+				subclassShortName: shortName,
+				subclassSource: sourceCode,
+				level: section.level,
+				entries: [{
+					type: "pf2-h4",
+					name: shortName,
+					entries: section.entries,
+				}],
+			})));
 
-			return removeUndefined({
+			subclasses.push(removeUndefined({
 				name: document.name,
 				type,
 				shortName,
 				source: sourceCode,
 				page: sourceInfo.page,
 				subclassFeatures: subclassFeatures.length ? subclassFeatures : undefined,
-			});
-		})
-		.sort((left, right) => left.name.localeCompare(right.name, "en", { sensitivity: "base" }));
+			}));
+	}
+
+	return {
+		subclasses: subclasses.sort((left, right) => left.name.localeCompare(right.name, "en", { sensitivity: "base" })),
+		subclassFeatureEntries,
+	};
 }
 
 function inferSubclassTypeLabel(rawType, className, featureRows) {
@@ -600,17 +662,6 @@ function inferSubclassTypeLabel(rawType, className, featureRows) {
 	);
 }
 
-function groupFeatureCandidates(featureRows) {
-	const map = new Map();
-	for (const row of featureRows) {
-		if (!map.has(row.level)) {
-			map.set(row.level, []);
-		}
-		map.get(row.level).push(row.name);
-	}
-	return map;
-}
-
 function deriveSubclassShortName(name, className, type) {
 	const cleaned = cleanInlineText(name)
 		.replace(/^Way of the /i, "")
@@ -619,82 +670,6 @@ function deriveSubclassShortName(name, className, type) {
 		.replace(/\s{2,}/g, " ")
 		.trim();
 	return cleaned || cleanInlineText(name);
-}
-
-function parseSubclassExplicitFeatures(markdown, candidatesByLevel) {
-	const explicit = [];
-	const blocks = parseTitleBlocks(markdown);
-
-	for (const block of blocks) {
-		const level = parseFeatureLevel(block.rightText);
-		if (!level) {
-			continue;
-		}
-		explicit.push({
-			name: cleanInlineText(block.name.replace(/\s*\([^)]*Ability\)\s*$/i, "")),
-			level,
-		});
-	}
-
-	for (const bullet of preprocessMarkdown(markdown).matchAll(/-\s*\*\*([^*]+?)\s*\((\d+)(?:st|nd|rd|th)\)\*\*/gi)) {
-		explicit.push({
-			name: cleanInlineText(bullet[1]),
-			level: Number(bullet[2]),
-		});
-	}
-
-	for (const [level, candidates] of candidatesByLevel.entries()) {
-		for (const candidate of candidates) {
-			if (new RegExp(`\\*\\*${escapeRegExp(candidate)}\\*\\*`, "i").test(markdown)) {
-				explicit.push({
-					name: candidate,
-					level,
-				});
-			}
-		}
-	}
-
-	return explicit;
-}
-
-function buildSubclassFeatureRefs({ className, classSourceCode, subclassSourceCode, shortName, type, featureRows, explicitFeatures }) {
-	const mapped = [];
-	const rootCandidate = pickRootSubclassFeature(featureRows, type);
-	if (rootCandidate) {
-		mapped.push(rootCandidate);
-	}
-
-	const explicitByLevel = new Map();
-	for (const feature of explicitFeatures) {
-		if (!explicitByLevel.has(feature.level)) {
-			explicitByLevel.set(feature.level, []);
-		}
-		explicitByLevel.get(feature.level).push(feature.name);
-	}
-
-	for (const [level, explicitNames] of explicitByLevel.entries()) {
-		const levelRows = featureRows.filter((row) => row.level === level);
-		const relevantRows = levelRows.filter((row) => explicitNames.some((explicitName) => sharesFeatureKeyword(row.name, explicitName)));
-
-		for (const explicitName of explicitNames) {
-			const candidates = relevantRows.length ? relevantRows : levelRows;
-			const matched = candidates.find((candidate) => isSameFeatureName(candidate.name, explicitName));
-			if (matched) {
-				mapped.push(matched);
-				continue;
-			}
-
-			const unmatched = candidates.filter((candidate) => !mapped.some((mappedRow) => mappedRow.level === candidate.level && mappedRow.name === candidate.name));
-			if (unmatched.length === 1 && level !== 1) {
-				mapped.push(unmatched[0]);
-			}
-		}
-	}
-
-	return unique(mapped.map((row) => `${row.name}|${row.level}`)).map((key) => {
-		const [featureName, levelText] = key.split("|");
-		return `${featureName}|${className}|${classSourceCode}|${shortName}|${subclassSourceCode}|${levelText}`;
-	});
 }
 
 function pickRootSubclassFeature(featureRows, type) {
@@ -729,30 +704,222 @@ function parseFeatureLevel(value) {
 }
 
 function buildClassFeatureRef(name, className, sourceCode, level) {
-	return `${name}|${className}|${sourceCode}|${level}`;
+	return `${normalizeFeatureDisplayName(name)}|${cleanInlineText(className)}|${sourceCode}|${level}`;
 }
 
-function writeClassOutput({ classes, outDir, total, sourceRows, generatedSourceRows, parseFailures }) {
+function buildSubclassFeatureRef({ name, className, classSourceCode, shortName, subclassSourceCode, level }) {
+	return `${normalizeFeatureDisplayName(name)}|${cleanInlineText(className)}|${classSourceCode}|${cleanInlineText(shortName)}|${subclassSourceCode}|${level}`;
+}
+
+function buildClassFeatureEntries({ className, classSourceCode, page, featureRows, featureBlocks, subclassFeatureEntries }) {
+	const subclassRootNames = new Set(subclassFeatureEntries.map((entry) => entry.name));
+	const seen = new Set();
+	const classFeatures = [];
+
+	for (const row of featureRows) {
+		const key = normalizeName(row.name);
+		if (seen.has(key)) {
+			continue;
+		}
+		seen.add(key);
+
+		const block = findFeatureBlock(featureBlocks, row.name, row.level);
+		const entries = block ? parseFeatureBlockEntries(block.body, block.level) : [];
+		classFeatures.push(removeUndefined({
+			name: normalizeFeatureDisplayName(row.name),
+			source: classSourceCode,
+			page,
+			className,
+			classSource: classSourceCode,
+			subclasses: subclassRootNames.has(row.name) ? normalizeFeatureDisplayName(row.name) : undefined,
+			type: subclassRootNames.has(row.name) ? normalizeFeatureDisplayName(row.name) : undefined,
+			level: row.level,
+			entries: entries.length ? entries : [`${row.name}.`],
+		}));
+	}
+
+	return classFeatures;
+}
+
+function parseSubclassSections({ document, className, classSourceCode, shortName, type, featureRows, featureBlocks }) {
+	const markdown = preprocessMarkdown(document.markdown ?? "");
+	const blocks = parseTitleBlocks(markdown);
+	const sections = [];
+
+	const rootCandidate = pickRootSubclassFeature(featureRows, type);
+	const rootBlock = blocks.find((block) => block.level === 1);
+	if (rootCandidate && rootBlock) {
+		const rootEntries = parseFeatureBlockEntries(rootBlock.body, rootBlock.level);
+		if (rootEntries.length) {
+			sections.push({
+				name: normalizeFeatureDisplayName(rootCandidate.name),
+				level: rootCandidate.level,
+				entries: rootEntries,
+			});
+		}
+	}
+
+	for (const block of blocks.filter((entry) => entry.level === 2 && parseFeatureLevel(entry.rightText))) {
+		const level = parseFeatureLevel(block.rightText);
+		const matchedName = matchFeatureName(block.name, createFeatureLookupMap(featureRows.filter((row) => row.level === level)))
+			?? matchFeatureName(block.name, createFeatureLookupMap(featureBlocks))
+			?? normalizeFeatureDisplayName(block.name);
+		const entries = parseFeatureBlockEntries(block.body, block.level);
+		if (!entries.length) {
+			continue;
+		}
+		sections.push({
+			name: normalizeFeatureDisplayName(matchedName),
+			level,
+			entries,
+		});
+	}
+
+	return sections.filter((section, index, array) => {
+		return array.findIndex((candidate) => normalizeName(candidate.name) === normalizeName(section.name) && candidate.level === section.level) === index;
+	});
+}
+
+function parseFeatureBlockEntries(body, baseLevel) {
+	const cleanedBody = body
+		.replace(/^\*\*Source\*\*.*?(?:\n|$)/i, "")
+		.trim();
+	if (!cleanedBody) {
+		return [];
+	}
+
+	const nestedBlocks = parseTitleBlocks(cleanedBody).filter((block) => block.level > baseLevel);
+	if (!nestedBlocks.length) {
+		return normalizeSkillTagsInEntries(parseBodyEntries(cleanedBody).filter((entry) => entry !== "---"));
+	}
+
+	const firstNested = cleanedBody.indexOf(`<title level="${nestedBlocks[0].level}"`);
+	const entries = [
+		...parseBodyEntries(firstNested === -1 ? cleanedBody : cleanedBody.slice(0, firstNested)).filter((entry) => entry !== "---"),
+	];
+	for (const block of nestedBlocks) {
+		const nestedEntries = normalizeSkillTagsInEntries(parseBodyEntries(block.body).filter((entry) => entry !== "---"));
+		if (!nestedEntries.length) {
+			continue;
+		}
+		entries.push({
+			type: `pf2-h${block.level}`,
+			name: cleanInlineText(block.name),
+			entries: nestedEntries,
+		});
+	}
+	return normalizeSkillTagsInEntries(entries);
+}
+
+function createFeatureLookupMap(features) {
+	const map = new Map();
+	for (const feature of features) {
+		const name = cleanInlineText(feature.name ?? feature);
+		const keys = getFeatureLookupKeys(name);
+		for (const key of keys) {
+			if (!map.has(key)) {
+				map.set(key, name);
+			}
+		}
+	}
+	return map;
+}
+
+function getFeatureLookupKeys(value) {
+	const normalized = makeFeatureLookupKey(value);
+	const singular = normalized.replace(/s$/, "");
+	return unique([normalized, singular]).filter(Boolean);
+}
+
+function makeFeatureLookupKey(value) {
+	return normalizeName(value)
+		.replace(/\b\d+d\d+\b/g, "")
+		.replace(/\b\d+(?:st|nd|rd|th)?\b/g, "")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function matchFeatureName(value, lookupMap) {
+	for (const key of getFeatureLookupKeys(value)) {
+		if (lookupMap.has(key)) {
+			return lookupMap.get(key);
+		}
+	}
+	return null;
+}
+
+function findFeatureBlock(featureBlocks, name, level) {
+	const candidates = [
+		featureBlocks.filter((block) => parseFeatureLevel(block.rightText) === level),
+		featureBlocks,
+	].filter((group) => group.length);
+	for (const candidateGroup of candidates) {
+		const matchedName = matchFeatureName(name, createFeatureLookupMap(candidateGroup));
+		if (matchedName) {
+			return candidateGroup.find((block) => cleanInlineText(block.name) === matchedName) ?? null;
+		}
+	}
+	return null;
+}
+
+function smartTitleCase(value) {
+	return cleanInlineText(value)
+		.split(/\s+/)
+		.map((word) => word ? `${word.charAt(0).toUpperCase()}${word.slice(1)}` : word)
+		.join(" ");
+}
+
+function normalizeFeatureDisplayName(value) {
+	return cleanInlineText(value).replace(/’/g, "'");
+}
+
+function normalizeSkillTagsInEntries(entries) {
+	return entries.map((entry) => {
+		if (typeof entry === "string") {
+			return normalizeSkillTags(entry);
+		}
+		if (!entry || typeof entry !== "object" || !Array.isArray(entry.entries)) {
+			return entry;
+		}
+		return {
+			...entry,
+			entries: normalizeSkillTagsInEntries(entry.entries),
+		};
+	});
+}
+
+function normalizeSkillTags(value) {
+	let normalized = value;
+	for (const skillName of SKILL_NAMES) {
+		normalized = normalized.replace(new RegExp(`(?<!\\{@skill )\\b${escapeRegExp(skillName)}\\b`, "g"), `{@skill ${skillName}}`);
+	}
+	return normalized;
+}
+
+function writeClassOutput({ classRecords, outDir, total, sourceRows, generatedSourceRows, parseFailures }) {
 	const classDir = path.join(outDir, "class");
 	cleanOutputFiles(classDir, /^class-.*\.json$/i);
 
 	const duplicates = new Map();
-	for (const entry of classes) {
-		const key = normalizeName(entry.name);
+	for (const record of classRecords) {
+		const key = normalizeName(record.classEntry.name);
 		duplicates.set(key, (duplicates.get(key) ?? 0) + 1);
 	}
 
 	const index = {};
-	for (const entry of classes.sort((left, right) => left.name.localeCompare(right.name, "en", { sensitivity: "base" }))) {
-		const baseKey = normalizeName(entry.name);
+	for (const record of classRecords.sort((left, right) => left.classEntry.name.localeCompare(right.classEntry.name, "en", { sensitivity: "base" }))) {
+		const { classEntry, classFeatureEntries, subclassFeatureEntries } = record;
+		const baseKey = normalizeName(classEntry.name);
 		const duplicate = duplicates.get(baseKey) > 1;
-		const indexKey = duplicate ? `${baseKey} (${entry.source})` : baseKey;
+		const indexKey = duplicate ? `${baseKey} (${classEntry.source})` : baseKey;
 		const fileName = duplicate
-			? `class-${toKebabCase(entry.name)}-${toKebabCase(entry.source)}.json`
-			: `class-${toKebabCase(entry.name)}.json`;
+			? `class-${toKebabCase(classEntry.name)}-${toKebabCase(classEntry.source)}.json`
+			: `class-${toKebabCase(classEntry.name)}.json`;
 		index[indexKey] = fileName;
 		writeJsonFile(path.join(classDir, fileName), {
-			class: [entry],
+			class: [classEntry],
+			classFeature: classFeatureEntries,
+			subclassFeature: subclassFeatureEntries,
 		});
 	}
 
@@ -761,16 +928,16 @@ function writeClassOutput({ classes, outDir, total, sourceRows, generatedSourceR
 		outDir,
 		contentType: "classes",
 		total,
-		exportedEntries: classes.length,
-		exportedSources: unique(classes.map((entry) => entry.source)).length,
+		exportedEntries: classRecords.length,
+		exportedSources: unique(classRecords.map((entry) => entry.classEntry.source)).length,
 		sourceRows,
 		generatedSourceRows,
 		parseFailures,
 	});
 
 	return {
-		filesWritten: classes.length + 3,
-		recordCount: classes.length,
+		filesWritten: classRecords.length + 3,
+		recordCount: classRecords.length,
 		outputDir: classDir,
 	};
 }

@@ -40,6 +40,13 @@ const GENERATED_SOURCE_CODE_OVERRIDES = new Map([
 ]);
 
 const MOJIBAKE_REPLACEMENTS = [
+	["â€™", "'"],
+	["â€˜", "'"],
+	["â€œ", '"'],
+	["â€", '"'],
+	["â€“", "-"],
+	["â€”", "-"],
+	["â€¦", "..."],
 	["Ã¢â‚¬â„¢", "'"],
 	["Ã¢â‚¬Ëœ", "'"],
 	["Ã¢â‚¬Å“", '"'],
@@ -325,48 +332,49 @@ function basicClean(value) {
 }
 
 function convertAonLink(label, url) {
+	const normalizedUrl = url.startsWith("/") ? url : `/${url}`;
 	const cleanLabel = basicClean(label);
-	if (/^\/Actions\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Actions\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@action ${cleanLabel}}`;
 	}
-	if (/^\/Ancestries\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Ancestries\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@ancestry ${cleanLabel}}`;
 	}
-	if (/^\/Backgrounds\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Backgrounds\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@background ${normalizeName(cleanLabel)}}`;
 	}
-	if (/^\/Classes\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Classes\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@class ${cleanLabel}}`;
 	}
-	if (/^\/Conditions\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Conditions\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@condition ${normalizeName(cleanLabel)}}`;
 	}
-	if (/^\/Deities\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Deities\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@deity ${cleanLabel}}`;
 	}
-	if (/^\/Equipment\.aspx\?ID=\d+/i.test(url) || /^\/Items\.aspx\?ID=\d+/i.test(url) || /^\/Weapons\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Equipment\.aspx\?ID=\d+/i.test(normalizedUrl) || /^\/Items\.aspx\?ID=\d+/i.test(normalizedUrl) || /^\/Weapons\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@item ${normalizeName(cleanLabel)}}`;
 	}
-	if (/^\/Feats\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Feats\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@feat ${cleanLabel}}`;
 	}
-	if (/^\/Languages\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Languages\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@language ${cleanLabel}}`;
 	}
-	if (/^\/Skills\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Skills\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@skill ${cleanLabel}}`;
 	}
-	if (/^\/Spells\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Spells\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@spell ${normalizeName(cleanLabel)}}`;
 	}
-	if (/^\/Traits\.aspx\?ID=\d+/i.test(url)) {
+	if (/^\/Traits\.aspx\?ID=\d+/i.test(normalizedUrl)) {
 		return `{@trait ${normalizeName(cleanLabel)}}`;
 	}
 	return cleanLabel;
 }
 
 export function cleanInlineText(value) {
-	return basicClean(value).replace(/\[([^\]]+)\]\((\/[^)]+)\)/g, "$1").trim();
+	return basicClean(value).replace(/\[([^\]]+)\]\(((?:\/)?[^)]+)\)/g, "$1").trim();
 }
 
 export function cleanParagraph(value) {
@@ -378,7 +386,7 @@ export function formatLanguageTag(value) {
 }
 
 export function replaceAonLinks(value) {
-	return fixMojibake(value ?? "").replace(/\[([^\]]+)\]\((\/[^)]+)\)/g, (_, label, url) => convertAonLink(label, url));
+	return fixMojibake(value ?? "").replace(/\[([^\]]+)\]\(((?:\/)?[^)]+)\)/g, (_, label, url) => convertAonLink(label, url));
 }
 
 export function normalizeName(value) {
@@ -510,15 +518,16 @@ export function parseArgs(args) {
 	const options = {};
 	for (let index = 0; index < args.length; index += 1) {
 		const token = args[index];
-		if (!token.startsWith("--")) {
+		if (!token.startsWith("-")) {
 			positionals.push(token);
 			continue;
 		}
 
-		const optionName = token.slice(2);
+		const optionName = token.startsWith("--") ? token.slice(2) : token.slice(1);
 		const optionValue = args[index + 1];
-		if (!optionValue || optionValue.startsWith("--")) {
-			throw new Error(`Missing value for --${optionName}`);
+		if (!optionValue || optionValue.startsWith("-")) {
+			options[optionName] = true;
+			continue;
 		}
 		options[optionName] = optionValue;
 		index += 1;
